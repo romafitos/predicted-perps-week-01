@@ -138,7 +138,7 @@ class Bot:
     def __init__(self):
         self.state = {"counter": 0, "day": None, "ref_equity": None,
                       "entered_day": None, "flat_day": None,
-                      "peak_move": None, "pair": []}
+                      "peak_move": None, "pair": [], "last_topup": 0}
         if STATE_PATH.exists():
             try:
                 self.state.update(json.loads(STATE_PATH.read_text()))
@@ -259,6 +259,37 @@ class Bot:
         print(f"entered {today} long {long_base} short {short_base} "
               f"gross={GROSS:.0%} equity={eq:.2f}", flush=True)
 
+    def topup(self, today, eq, held):
+        """Complete an entry the venue volume cap throttled.
+
+        Orders in one name count together for a minute against
+        10% of its traded volume, so a 150% leg in a thin coin
+        fills over several minutes.  Add at most one 24% slice
+        per leg per minute until both legs reach target.
+        """
+        if len(self.state.get("pair") or []) != 2:
+            return
+        if time.time() - (self.state.get("last_topup") or 0) < 65:
+            return
+        self.state["last_topup"] = time.time()
+        self.save()
+        long_base, short_base = self.state["pair"]
+        target = GROSS / 2.0 * eq
+        for base, side, sign in ((long_base, "buy", 1),
+                                 (short_base, "sell", -1)):
+            symbol, ticker, _inc = COINS[base]
+            try:
+                price = daily_closes(ticker)[-1]
+            except Exception:
+                continue
+            current = sign * held.get(symbol, 0.0) * price
+            missing = target - current
+            if missing > 0.02 * eq:
+                print(f"topup {base} current=${current:.0f} "
+                      f"target=${target:.0f}", flush=True)
+                self.order_usd(symbol, side, min(missing, SLICE_CAP * eq),
+                               price, eq)
+
     def tick(self):
         now = datetime.now(timezone.utc)
         today = now.date().isoformat()
@@ -289,6 +320,9 @@ class Bot:
             self.state["flat_day"] = today
             self.save()
             return
+        if held and self.state["flat_day"] == today:
+            self.flatten("flat-day-retry")
+            return
         if held:
             reason = None
             if move <= STOP:
@@ -302,6 +336,9 @@ class Bot:
                 self.flatten(reason)
                 self.state["flat_day"] = today
                 self.save()
+                return
+            if self.state["entered_day"] == today:
+                self.topup(today, eq, held)
             return
         if (self.state["entered_day"] != today
                 and self.state["flat_day"] != today
