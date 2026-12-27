@@ -43,15 +43,16 @@ from pathlib import Path
 API = os.environ.get("CT_API_URL", "https://api.predicted.gg").rstrip("/")
 KEY = os.environ.get("CT_API_KEY", "")
 COMMIT8 = os.environ.get("RACE_COMMIT8", "00000000")
-COINS = {  # base -> (perp symbol, Yahoo ticker)
-    "BTC": ("BTC-PERP.HYPERLIQUID", "BTC-USD"),
-    "ETH": ("ETH-PERP.HYPERLIQUID", "ETH-USD"),
-    "SOL": ("SOL-PERP.HYPERLIQUID", "SOL-USD"),
-    "XRP": ("XRP-PERP.HYPERLIQUID", "XRP-USD"),
-    "NEAR": ("NEAR-PERP.HYPERLIQUID", "NEAR-USD"),
-    "HYPE": ("HYPE-PERP.HYPERLIQUID", "HYPE32196-USD"),
-    "ZEC": ("ZEC-PERP.HYPERLIQUID", "ZEC-USD"),
+COINS = {  # base -> (perp symbol, Yahoo ticker, qty increment)
+    "BTC": ("BTC-PERP.HYPERLIQUID", "BTC-USD", 0.00001),
+    "ETH": ("ETH-PERP.HYPERLIQUID", "ETH-USD", 0.0001),
+    "SOL": ("SOL-PERP.HYPERLIQUID", "SOL-USD", 0.01),
+    "XRP": ("XRP-PERP.HYPERLIQUID", "XRP-USD", 1.0),
+    "NEAR": ("NEAR-PERP.HYPERLIQUID", "NEAR-USD", 0.1),
+    "HYPE": ("HYPE-PERP.HYPERLIQUID", "HYPE32196-USD", 0.01),
+    "ZEC": ("ZEC-PERP.HYPERLIQUID", "ZEC-USD", 0.01),
 }
+QTY_INC = {symbol: inc for symbol, _t, inc in COINS.values()}
 LOOKBACK = 7
 GROSS = 3.00        # 150% long + 150% short
 STOP = -0.0050      # daily stop, fraction of day-start equity
@@ -112,7 +113,7 @@ def daily_closes(ticker):
 def choose_pair():
     """Weakest trailing-7d coin to long, strongest to short."""
     scored = []
-    for base, (_symbol, ticker) in COINS.items():
+    for base, (_symbol, ticker, _inc) in COINS.items():
         try:
             closes = daily_closes(ticker)
         except Exception as exc:
@@ -151,9 +152,13 @@ class Bot:
     def order(self, symbol, side, qty):
         self.state["counter"] += 1
         tag = f"mf1.{COMMIT8}.{self.state['counter']}"
+        inc = QTY_INC.get(symbol, 0.000000001)
+        qty = round(abs(qty) / inc) * inc
+        if qty <= 0:
+            return 0.0
         payload = {"client_order_id": tag, "symbol": symbol,
                    "asset_class": "crypto", "side": side,
-                   "type": "market", "qty": f"{abs(qty):.9f}",
+                   "type": "market", "qty": f"{qty:.9f}".rstrip("0").rstrip("."),
                    "time_in_force": "gtc"}
         filled = None
         try:
@@ -168,7 +173,7 @@ class Bot:
             status = str(order.get("status") or "").lower()
             deadline = time.time() + 20
             while (oid and filled is not None
-                   and filled < abs(qty) * 0.999
+                   and filled < qty * 0.999
                    and status not in ("filled", "cancelled", "canceled",
                                       "rejected", "expired")
                    and time.time() < deadline):
@@ -181,16 +186,22 @@ class Bot:
                         filled = float(order["filled_qty"])
                 except Exception:
                     break
-            if (filled is not None and filled < abs(qty) * 0.999
+            if (filled is not None and filled < qty * 0.999
                     and status not in ("cancelled", "canceled",
                                        "rejected", "expired",
                                        "partially_filled")):
                 print(f"order {tag} still {status or 'open'} "
                       f"filled={filled}, counting slice as pending",
                       flush=True)
-                filled = abs(qty)
+                filled = qty
         except Exception as exc:
-            print(f"order {tag} {side} {symbol} FAILED {exc}", flush=True)
+            detail = ""
+            try:
+                detail = exc.read().decode()[:400]
+            except Exception:
+                pass
+            print(f"order {tag} {side} {symbol} FAILED {exc} {detail}",
+                  flush=True)
         self.save()
         return filled
 
@@ -235,8 +246,13 @@ class Bot:
         eq = equity()
         half = GROSS / 2.0 * eq
         (_r1, long_base, long_price), (_r2, short_base, short_price) = pair
-        self.order_usd(COINS[long_base][0], "buy", half, long_price, eq)
-        self.order_usd(COINS[short_base][0], "sell", half, short_price, eq)
+        got_long = self.order_usd(COINS[long_base][0], "buy", half,
+                                  long_price, eq)
+        got_short = self.order_usd(COINS[short_base][0], "sell", half,
+                                   short_price, eq)
+        if got_long <= 0 and got_short <= 0:
+            print("entry filled nothing, retry next tick", flush=True)
+            return
         self.state["entered_day"] = today
         self.state["pair"] = [long_base, short_base]
         self.save()
