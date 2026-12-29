@@ -12,17 +12,17 @@ Strategy, derived from the resolved predicted.gg editions and a
     positive median weekly MPPM(gamma=10) in both halves of the
     window (median ~1.09 at the chosen size, P(MPPM > 0.6) ~0.62
     over rolling 7-day weeks, hourly bars, 6 bps/gross costs).
-  * Size: 300% gross (150% long / 150% short).  Earlier predicted
-    races were lost by sizing far below the field (profitable but
-    an order of magnitude under the Top-25 cutoff), and MPPM at
-    gamma=10 pays steady per-split profit at size; the backtest
-    median was flat between 300% and 360% gross, so 300% keeps
-    margin headroom under the venue's 5x cap.  One order may open
-    at most 25% of equity, so entries are sliced to 24%.
+  * Size: 180% gross (90% long / 90% short), cut from 300% on
+    29 Dec after three straight daily stops live: at 300% gross
+    fees ran ~$265/day (~27 bps of equity) and the volume-cap
+    entry pacing left the book unbalanced into the stop.  One
+    order may open at most 25% of equity, so entries are sliced
+    to 24%.
   * Daily truncation versus the UTC day-start equity, because
     gamma=10 punishes one negative split far more than it rewards
     a big one: flatten and stay flat for the rest of the day at
-    -0.50% (stop), or once the day move has reached +0.80% and
+    -0.90% (stop, widened from -0.50% 29 Dec), or once the day
+    move has reached +0.80% and
     then falls 0.35 points from its peak (trailing lock), or at
     once at +2.20% (hard lock).  No re-entry the same day.
   * Flatten for good shortly before the deadline
@@ -54,8 +54,10 @@ COINS = {  # base -> (perp symbol, Yahoo ticker, qty increment)
 }
 QTY_INC = {symbol: inc for symbol, _t, inc in COINS.values()}
 LOOKBACK = 7
-GROSS = 3.00        # 150% long + 150% short
-STOP = -0.0050      # daily stop, fraction of day-start equity
+GROSS = 1.80        # 90% long + 90% short (cut from 300% 29 Dec:
+                    # three straight daily stops, fees ~$265/day at
+                    # 300% gross ate the truncation edge)
+STOP = -0.0090      # daily stop (widened from -0.50% 29 Dec)
 ARM = 0.0080        # trailing lock arms at +0.80% day move
 TRAIL = 0.0035      # flatten 0.35 points below the day peak move
 HARD_LOCK = 0.022   # flatten immediately at +2.20% day move
@@ -263,7 +265,7 @@ class Bot:
         """Complete an entry the venue volume cap throttled.
 
         Orders in one name count together for a minute against
-        10% of its traded volume, so a 150% leg in a thin coin
+        10% of its traded volume, so a 90% leg in a thin coin
         fills over several minutes.  Add at most one 24% slice
         per leg per minute until both legs reach target.
         """
